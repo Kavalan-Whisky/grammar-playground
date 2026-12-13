@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CFG 文法遊樂場：FIRST / FOLLOW / LL(1)（grammar-playground）</title>
+<style>
+:root{--bg:#111827;--card:#1f2937;--ink:#e5e7eb;--mut:#9ca3af;--acc:#a78bfa;--ok:#4ade80;--warn:#fbbf24;--bad:#f87171;--line:#374151}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+header,main,footer{max-width:1080px;margin:0 auto;padding:16px}
+h1{font-size:1.5rem;margin:.2em 0}h2{font-size:1.1rem;margin:.2em 0 .5em}
+.sub{color:var(--mut)}.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin:14px 0}
+textarea,input,button{font:inherit;border-radius:8px;border:1px solid var(--line);background:#0b1220;color:var(--ink);padding:9px}
+textarea{width:100%;min-height:150px;font-family:ui-monospace,Menlo,monospace}
+input[type=text]{width:100%}
+button{background:#6d28d9;border-color:#7c3aed;cursor:pointer;min-height:44px;padding:9px 16px}
+button.secondary{background:#374151}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.grid{display:grid;grid-template-columns:1fr;gap:14px}@media(min-width:860px){.grid{grid-template-columns:1fr 1fr}}
+table{border-collapse:collapse;width:100%;font-size:.88rem;display:block;overflow-x:auto}
+th,td{border:1px solid var(--line);padding:5px 8px;text-align:left}th{background:#0b1220}
+td.conflict{background:#450a0a;color:#fecaca;font-weight:700}
+.mono{font-family:ui-monospace,Menlo,monospace}.mut{color:var(--mut)}.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
+.err{background:#450a0a;border:1px solid var(--bad);border-radius:8px;padding:10px;white-space:pre-wrap}
+.note{background:#2e1065;border:1px solid #6d28d9;border-radius:8px;padding:10px}
+ol.steps{font-size:.9rem;padding-left:1.4em}ol.steps li{margin:3px 0}
+ul.tree{list-style:none;padding-left:1.1em;border-left:2px solid var(--line);margin:4px 0}
+ul.tree li{margin:2px 0}.nt{color:var(--acc);font-weight:700}.term{color:var(--ok)}
+footer{color:var(--mut);font-size:.88rem;border-top:1px solid var(--line)}
+code{background:#0b1220;padding:1px 5px;border-radius:4px}
+.pill{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:1px 9px;font-size:.8rem}
+</style>
+</head>
+<body>
+<header>
+<h1>🧩 CFG 文法遊樂場</h1>
+<p class="sub">編輯上下文無關文法（CFG），即時算出 nullable / FIRST / FOLLOW、LL(1) 預測表與衝突，並用預測分析器一步步解析輸入字串、畫出剖析樹。</p>
+</header>
+<main>
+<section class="card">
+<h2>範例文法</h2>
+<div class="row" id="presets"></div>
+<h2 style="margin-top:14px">文法編輯器</h2>
+<textarea id="grammar" aria-label="文法"></textarea>
+<p class="mut">格式：每行一條規則 <code>左邊 -&gt; 選項1 | 選項2</code>，符號之間以<strong>空格</strong>分隔；<code>ε</code>（或 <code>eps</code>）表示空字串；出現在左邊的符號是非終端符號，其餘是終端符號；第一條規則的左邊是起始符號。<code>#</code> 開頭為註解。例：<code>E -&gt; T E'</code>、<code>F -&gt; ( E ) | id</code>。</p>
+<div class="row"><button id="analyze">▶ 分析文法</button><span id="verdict" class="pill"></span></div>
+<div id="error"></div>
+</section>
+
+<div class="grid">
+<section class="card"><h2>Nullable / FIRST / FOLLOW</h2><div id="sets"></div></section>
+<section class="card"><h2>診斷：左遞迴與左因子</h2><div id="diag"></div></section>
+</div>
+
+<section class="card"><h2>LL(1) 預測分析表</h2><div id="table"></div>
+<p class="mut">紅格 = 衝突（同一格有兩條以上產生式），代表文法不是 LL(1)。<code>$</code> 為輸入結束標記。</p></section>
+
+<section class="card">
+<h2>解析輸入字串（預測分析）</h2>
+<label>輸入（token 以空格分隔；若無空格則逐字元拆）<input type="text" id="input" value="id + id * id"></label>
+<div class="row" style="margin-top:10px"><button id="parse">▶ 解析</button><span id="parse-verdict" class="pill"></span></div>
+<div class="grid">
+<div><h3>堆疊步驟</h3><div id="steps"></div></div>
+<div><h3>剖析樹</h3><div id="tree"></div></div>
+</div>
+</section>
+
+<section class="card"><h2>計算過程說明（迭代步驟）</h2><div id="explain"></div></section>
+
+<section class="card"><h2>概念速覽</h2>
+<ul>
+<li><strong>Nullable</strong>：非終端符號能否推導出空字串 ε。</li>
+<li><strong>FIRST(α)</strong>：α 能推導出的字串的第一個終端符號集合。</li>
+<li><strong>FOLLOW(A)</strong>：在某個句型中，緊跟在 A 後面的終端符號集合（起始符號的 FOLLOW 含 <code>$</code>）。</li>
+<li><strong>LL(1)</strong>：只看下一個 token 就能唯一決定用哪條產生式；左遞迴與共同前綴（未左因子化）是常見破壞者。</li>
+</ul>
+<div class="note">⚠️ 簡化聲明：本頁只做 LL(1) 預測分析，不做 LR/LALR、錯誤復原或語意動作；剖析樹以巢狀清單呈現（非 SVG）。文法大小沒有限制但演算法為教科書式迭代，超大文法會變慢。</div>
+</section>
+</main>
+<footer>
+<p>免責聲明：本網站僅供教育與學習用途（educational use only），分析結果以教科書定義為準，不保證適用於任何特定編譯器產生器；正式專案請使用經過完整測試的 parser generator。全部運算在本機瀏覽器執行，不蒐集、不上傳任何資料。</p>
+</footer>
+<script>
+'use strict';
+var EPS='ε', END='$';
+var PRESETS=[
+ {name:'運算式文法（已消除左遞迴，LL(1)）',input:'id + id * id',grammar:
+"E -> T E'\nE' -> + T E' | ε\nT -> F T'\nT' -> * F T' | ε\nF -> ( E ) | id"},
+ {name:'歧義文法（非 LL(1)）',input:'id + id * id',grammar:
+"E -> E + E | E * E | ( E ) | id"},
+ {name:'LL(1) 教科書範例',input:'c c a',grammar:
+"S -> A a | b\nA -> c A | ε"},
+ {name:'需要左因子化',input:'if expr then stmt else stmt',grammar:
+"S -> if expr then S else S | if expr then S | stmt"},
+ {name:'括號語言',input:'( ( ) )',grammar:
+"S -> ( S ) S | ε"}
+];
+
+/* ---------- 文法解析 ---------- */
+function parseGrammar(text){
+  var productions=[],nonterminals=[],seen={};
+  String(text).split('\n').forEach(function(raw,ln){
+    var line=raw.trim();
+    if(!line||line[0]==='#')return;
+    var arrow=line.indexOf('->');
+    if(arrow<0)throw new Error('第 '+(ln+1)+' 行缺少 -> ：'+line);
+    var lhs=line.slice(0,arrow).trim();
+    if(!lhs||/\s/.test(lhs))throw new Error('第 '+(ln+1)+' 行左邊必須是單一符號：'+line);
+    if(lhs===EPS||lhs===END)throw new Error('左邊不能是 ε 或 $');
+    if(!seen[lhs]){seen[lhs]=true;nonterminals.push(lhs);}
+    line.slice(arrow+2).split('|').forEach(function(alt){
+      var syms=alt.trim().split(/\s+/).filter(Boolean)
+        .map(function(s){return (s==='eps'||s==='epsilon')?EPS:s;});
+      if(syms.length===0)syms=[EPS];
+      if(syms.length>1&&syms.indexOf(EPS)>=0)
+        throw new Error('第 '+(ln+1)+' 行：ε 必須單獨出現，不能與其他符號混寫');
+      productions.push({lhs:lhs,rhs:syms});
+    });
+  });
+  if(productions.length===0)throw new Error('文法是空的：至少需要一條規則');
+  var terminals=[],tseen={};
+  productions.forEach(function(p){p.rhs.forEach(function(s){
+    if(s!==EPS&&!seen[s]&&!tseen[s]){tseen[s]=true;terminals.push(s);}});});
+  return{productions:productions,nonterminals:nonterminals,terminals:terminals,start:productions[0].lhs};
+}
+function isNT(g,s){return g.nonterminals.indexOf(s)>=0;}
+function prodText(p){return p.lhs+' -> '+p.rhs.join(' ');}
+
+/* ---------- Nullable / FIRST / FOLLOW（迭代至不動點，附步驟） ---------- */
+function computeNullable(g){
+  var nullable={},steps=[];
+  g.nonterminals.forEach(function(n){nullable[n]=false;});
+  var changed=true,round=0;
+  while(changed){changed=false;round++;
+    g.productions.forEach(function(p){
+      if(nullable[p.lhs])return;
+      var allNullable=p.rhs.every(function(s){return s===EPS||(isNT(g,s)&&nullable[s]);});
+      if(allNullable){nullable[p.lhs]=true;changed=true;
+        steps.push('第 '+round+' 輪：'+prodText(p)+' 的右邊全部可為空 ⇒ '+p.lhs+' 是 nullable');}
+    });
+  }
+  return{nullable:nullable,steps:steps};
+}
+function firstOfSequence(g,seq,first,nullable){
+  var out=[];
+  for(var i=0;i<seq.length;i++){
+    var s=seq[i];
+    if(s===EPS){if(out.indexOf(EPS)<0)out.push(EPS);return out;}
+    if(!isNT(g,s)){if(out.indexOf(s)<0)out.push(s);return out;}
+    first[s].forEach(function(t){if(t!==EPS&&out.indexOf(t)<0)out.push(t);});
+    if(!nullable[s])return out;
+  }
+  if(out.indexOf(EPS)<0)out.push(EPS);
+  return out;
+}
+function computeFirst(g,nullable){
+  nullable=nullable||computeNullable(g).nullable;
+  var first={},steps=[];
+  g.nonterminals.forEach(function(n){first[n]=[];});
+  var changed=true,round=0;
+  while(changed){changed=false;round++;
+    g.productions.forEach(function(p){
+      firstOfSequence(g,p.rhs,first,nullable).forEach(function(t){
+        if(first[p.lhs].indexOf(t)<0){first[p.lhs].push(t);changed=true;
+          steps.push('第 '+round+' 輪：由 '+prodText(p)+' 得 '+t+' ∈ FIRST('+p.lhs+')');}
+      });
+    });
+  }
+  return{first:first,steps:steps};
+}
+function computeFollow(g,nullable,first){
+  if(!nullable||!first){var a=analyzeSets(g);nullable=a.nullable;first=a.first;}
+  var follow={},steps=[];
+  g.nonterminals.forEach(function(n){follow[n]=[];});
+  follow[g.start].push(END);
+  steps.push('起始符號 '+g.start+' 的 FOLLOW 加入結束標記 $');
+  var changed=true,round=0;
+  function add(nt,t,why){
+    if(follow[nt].indexOf(t)<0){follow[nt].push(t);changed=true;
+      steps.push('第 '+round+' 輪：'+t+' ∈ FOLLOW('+nt+')（'+why+'）');}
+  }
+  while(changed){changed=false;round++;
+    g.productions.forEach(function(p){
+      for(var i=0;i<p.rhs.length;i++){
+        var s=p.rhs[i];if(!isNT(g,s))continue;
+        var rest=p.rhs.slice(i+1);
+        var fr=firstOfSequence(g,rest,first,nullable);
+        fr.forEach(function(t){if(t!==EPS)add(s,t,prodText(p)+' 中 '+s+' 後面可接 '+t);});
+        if(rest.length===0||fr.indexOf(EPS)>=0)
+          follow[p.lhs].slice().forEach(function(t){add(s,t,prodText(p)+' 中 '+s+' 在尾端（或其後可為空），繼承 FOLLOW('+p.lhs+')');});
+      }
+    });
+  }
+  return{follow:follow,steps:steps};
+}
+function analyzeSets(g){
+  var n=computeNullable(g),f=computeFirst(g,n.nullable),fo=computeFollow(g,n.nullable,f.first);
+  return{nullable:n.nullable,first:f.first,follow:fo.follow,
+    steps:{nullable:n.steps,first:f.steps,follow:fo.steps}};
+}
+
+/* ---------- 診斷 ---------- */
+function detectLeftRecursion(g){
+  /* 左角關係：A 可在不消耗輸入下推導出以 B 開頭的句型 */
+  var nullable=computeNullable(g).nullable;
+  var edges={};g.nonterminals.forEach(function(n){edges[n]=[];});
+  g.productions.forEach(function(p){
+    for(var i=0;i<p.rhs.length;i++){
+      var s=p.rhs[i];
+      if(!isNT(g,s))break;
+      if(edges[p.lhs].indexOf(s)<0)edges[p.lhs].push(s);
+      if(!nullable[s])break;
+    }
+  });
+  var results=[];
+  g.nonterminals.forEach(function(start){
+    var stack=[[start,[start]]],visited={};
+    while(stack.length){
+      var cur=stack.pop(),node=cur[0],path=cur[1];
+      (edges[node]||[]).forEach(function(nx){
+        if(nx===start&&path.length>=1){
+          var cyc=path.concat([start]).join(' ⇒ ');
+          if(!results.some(function(r){return r.cycle===cyc;}))
+            results.push({nonterminal:start,direct:path.length===1,cycle:cyc});
+        }else if(path.indexOf(nx)<0&&!visited[nx]){visited[nx]=true;stack.push([nx,path.concat([nx])]);}
+      });
+    }
+  });
+  return results;
+}
+function leftFactoringHints(g){
+  var hints=[];
+  g.nonterminals.forEach(function(nt){
+    var prods=g.productions.filter(function(p){return p.lhs===nt;});
+    for(var i=0;i<prods.length;i++)for(var j=i+1;j<prods.length;j++){
+      var a=prods[i].rhs,b=prods[j].rhs,k=0;
+      while(k<a.length&&k<b.length&&a[k]===b[k]&&a[k]!==EPS)k++;
+      if(k>0){
+        var prefix=a.slice(0,k).join(' ');
+        var key=nt+'|'+prefix;
+        if(!hints.some(function(h){return h.key===key;}))
+          hints.push({key:key,nonterminal:nt,prefix:prefix,
+            productions:[prodText(prods[i]),prodText(prods[j])],
+            suggestion:nt+' -> '+prefix+' '+nt+"'\n"+nt+"' -> "+
+              (a.slice(k).join(' ')||EPS)+' | '+(b.slice(k).join(' ')||EPS)});
+      }
+    }
+  });
+  return hints;
+}
+
+/* ---------- LL(1) 表 ---------- */
+function buildLL1Table(g,sets){
+  sets=sets||analyzeSets(g);
+  var table={},conflicts=[];
+  g.nonterminals.forEach(function(n){table[n]={};});
+  g.productions.forEach(function(p,idx){
+    var targets=firstOfSequence(g,p.rhs,sets.first,sets.nullable)
+      .filter(function(t){return t!==EPS;});
+    if(firstOfSequence(g,p.rhs,sets.first,sets.nullable).indexOf(EPS)>=0)
+      sets.follow[p.lhs].forEach(function(t){if(targets.indexOf(t)<0)targets.push(t);});
+    targets.forEach(function(t){
+      if(!table[p.lhs][t])table[p.lhs][t]=[];
+      table[p.lhs][t].push(idx);
+      if(table[p.lhs][t].length===2)
+        conflicts.push({nonterminal:p.lhs,terminal:t,productions:table[p.lhs][t].map(function(i){return prodText(g.productions[i]);})});
+      else if(table[p.lhs][t].length>2){
+        var c=conflicts.filter(function(x){return x.nonterminal===p.lhs&&x.terminal===t;})[0];
+        if(c)c.productions.push(prodText(p));
+      }
+    });
+  });
+  return{table:table,conflicts:conflicts,isLL1:conflicts.length===0};
+}
+function analyze(text){
+  var g=typeof text==='string'?parseGrammar(text):text;
+  var sets=analyzeSets(g),ll1=buildLL1Table(g,sets);
+  return{grammar:g,nullable:sets.nullable,first:sets.first,follow:sets.follow,
+    steps:sets.steps,table:ll1.table,conflicts:ll1.conflicts,isLL1:ll1.isLL1,
+    leftRecursion:detectLeftRecursion(g),leftFactoring:leftFactoringHints(g)};
+}
+
+/* ---------- 預測解析 ---------- */
+function tokenizeInput(input){
+  var s=String(input).trim();if(!s)return[];
+  if(/\s/.test(s))return s.split(/\s+/);
+  return s.split('');
+}
+function parseInput(grammarText,input){
+  var a=analyze(grammarText),g=a.grammar;
+  var tokens=tokenizeInput(input).concat([END]);
+  var root={symbol:g.start,children:[]};
+  var stack=[{symbol:END,node:null},{symbol:g.start,node:root}];
+  var steps=[],pos=0,guard=0;
+  function stackText(){return stack.map(function(x){return x.symbol;}).join(' ');}
+  while(stack.length){
+    if(++guard>10000)return{ok:false,error:'步數超過上限（文法可能有左遞迴導致無限展開）',steps:steps,tree:root,analysis:a};
+    var top=stack[stack.length-1],look=tokens[pos];
+    var rec={stack:stackText(),input:tokens.slice(pos).join(' '),action:''};
+    if(top.symbol===END){
+      if(look===END){rec.action='接受（accept）';steps.push(rec);
+        return{ok:true,steps:steps,tree:root,analysis:a};}
+      rec.action='錯誤：輸入還有剩餘';steps.push(rec);
+      return{ok:false,error:'輸入尚未結束，但堆疊已空（多餘的 token：'+look+'）',steps:steps,tree:root,analysis:a};
+    }
+    if(!isNT(g,top.symbol)){
+      if(top.symbol===look){rec.action='比對並消耗 '+look;steps.push(rec);stack.pop();pos++;}
+      else{rec.action='錯誤：預期 '+top.symbol+'，看到 '+look;steps.push(rec);
+        return{ok:false,error:'預期「'+top.symbol+'」但看到「'+look+'」（第 '+(pos+1)+' 個 token）',steps:steps,tree:root,analysis:a};}
+      continue;
+    }
+    var cell=(a.table[top.symbol]||{})[look];
+    if(!cell||cell.length===0){
+      var expected=Object.keys(a.table[top.symbol]||{});
+      rec.action='錯誤：M['+top.symbol+', '+look+'] 為空';steps.push(rec);
+      return{ok:false,error:'在「'+look+'」處無路可走：'+top.symbol+' 期望的 token 之一是 { '+expected.join(', ')+' }',
+        steps:steps,tree:root,analysis:a};
+    }
+    if(cell.length>1){
+      rec.action='衝突：M['+top.symbol+', '+look+'] 有 '+cell.length+' 條產生式';steps.push(rec);
+      return{ok:false,error:'文法不是 LL(1)：M['+top.symbol+', '+look+'] 有衝突（'+
+        cell.map(function(i){return prodText(g.productions[i]);}).join('；')+'），無法唯一決定',
+        steps:steps,tree:root,analysis:a};
+    }
+    var p=g.productions[cell[0]];
+    rec.action='展開 '+prodText(p);steps.push(rec);
+    stack.pop();
+    var childNodes=p.rhs.map(function(s){return{symbol:s,children:[]};});
+    top.node.children=childNodes;
+    for(var i=p.rhs.length-1;i>=0;i--)
+      if(p.rhs[i]!==EPS)stack.push({symbol:p.rhs[i],node:childNodes[i]});
+  }
+  return{ok:false,error:'堆疊意外清空',steps:steps,tree:root,analysis:a};
+}
+
+/* ---------- UI ---------- */
+function $(id){return document.getElementById(id);}
+function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;');}
+function setText(arr){return '{ '+arr.join(', ')+' }';}
+var current=null;
+function renderAnalysis(){
+  $('error').innerHTML='';
+  try{
+    current=analyze($('grammar').value);
+    var g=current.grammar;
+    $('verdict').innerHTML=current.isLL1?'<span class="ok">✅ 是 LL(1) 文法</span>'
+      :'<span class="bad">❌ 不是 LL(1)（'+current.conflicts.length+' 處衝突）</span>';
+    var h='<table><tr><th>非終端</th><th>Nullable</th><th>FIRST</th><th>FOLLOW</th></tr>';
+    g.nonterminals.forEach(function(n){
+      h+='<tr><td class="mono">'+esc(n)+'</td><td>'+(current.nullable[n]?'是':'否')+'</td><td class="mono">'+
+        esc(setText(current.first[n]))+'</td><td class="mono">'+esc(setText(current.follow[n]))+'</td></tr>';});
+    $('sets').innerHTML=h+'</table>';
+    var d='';
+    if(current.leftRecursion.length){
+      d+='<p class="bad">⚠️ 左遞迴：</p><ul>'+current.leftRecursion.map(function(r){
+        return '<li class="mono">'+esc(r.cycle)+(r.direct?'（直接左遞迴）':'（間接左遞迴）')+'</li>';}).join('')+'</ul>'+
+        '<p class="mut">提示：把 A -&gt; A α | β 改寫為 A -&gt; β A\'、A\' -&gt; α A\' | ε。</p>';
+    }else d+='<p class="ok">✅ 無左遞迴</p>';
+    if(current.leftFactoring.length){
+      d+='<p class="warn">⚠️ 可左因子化的共同前綴：</p>'+current.leftFactoring.map(function(hint){
+        return '<p class="mono">'+hint.productions.map(esc).join('<br>')+'<br>共同前綴：'+esc(hint.prefix)+
+          '<br>建議改寫：<br>'+esc(hint.suggestion).replace(/\n/g,'<br>')+'</p>';}).join('');
+    }else d+='<p class="ok">✅ 無共同前綴（不需左因子化）</p>';
+    if(current.conflicts.length)
+      d+='<p class="bad">LL(1) 衝突：</p><ul>'+current.conflicts.map(function(c){
+        return '<li class="mono">M['+esc(c.nonterminal)+', '+esc(c.terminal)+']：'+esc(c.productions.join('；'))+'</li>';}).join('')+'</ul>';
+    $('diag').innerHTML=d;
+    var terms=g.terminals.concat([END]);
+    var t='<table><tr><th></th>'+terms.map(function(x){return '<th class="mono">'+esc(x)+'</th>';}).join('')+'</tr>';
+    g.nonterminals.forEach(function(n){
+      t+='<tr><th class="mono">'+esc(n)+'</th>'+terms.map(function(term){
+        var cell=current.table[n][term];
+        if(!cell)return '<td></td>';
+        return '<td class="mono'+(cell.length>1?' conflict':'')+'">'+
+          cell.map(function(i){return esc(prodText(g.productions[i]));}).join('<br>')+'</td>';
+      }).join('')+'</tr>';});
+    $('table').innerHTML=t+'</table>';
+    function stepList(title,arr){
+      return '<h3>'+title+'</h3>'+(arr.length?'<ol class="steps">'+arr.map(function(s){
+        return '<li>'+esc(s)+'</li>';}).join('')+'</ol>':'<p class="mut">（無）</p>');}
+    $('explain').innerHTML=stepList('Nullable',current.steps.nullable)+
+      stepList('FIRST',current.steps.first)+stepList('FOLLOW',current.steps.follow);
+    return true;
+  }catch(e){
+    $('error').innerHTML='<div class="err">❌ '+esc(e.message)+'</div>';
+    $('verdict').textContent='文法有誤';current=null;return false;
+  }
+}
+function renderTree(node,g){
+  var cls=isNT(g,node.symbol)?'nt':'term';
+  var h='<li><span class="'+cls+' mono">'+esc(node.symbol)+'</span>';
+  if(node.children&&node.children.length)
+    h+='<ul class="tree">'+node.children.map(function(c){return renderTree(c,g);}).join('')+'</ul>';
+  return h+'</li>';
+}
+function renderParse(){
+  if(!renderAnalysis())return;
+  var r=parseInput($('grammar').value,$('input').value);
+  $('parse-verdict').innerHTML=r.ok?'<span class="ok">✅ 接受</span>':'<span class="bad">❌ 拒絕：'+esc(r.error)+'</span>';
+  $('steps').innerHTML='<table><tr><th>#</th><th>堆疊（底→頂）</th><th>剩餘輸入</th><th>動作</th></tr>'+
+    r.steps.map(function(s,i){return '<tr><td>'+(i+1)+'</td><td class="mono">'+esc(s.stack)+
+      '</td><td class="mono">'+esc(s.input)+'</td><td>'+esc(s.action)+'</td></tr>';}).join('')+'</table>';
+  $('tree').innerHTML='<ul class="tree">'+renderTree(r.tree,r.analysis.grammar)+'</ul>';
+}
+$('presets').innerHTML=PRESETS.map(function(p,i){
+  return '<button class="secondary" data-preset="'+i+'">'+esc(p.name)+'</button>';}).join('');
+Array.prototype.forEach.call(document.querySelectorAll('[data-preset]'),function(b){
+  b.addEventListener('click',function(){var p=PRESETS[+b.getAttribute('data-preset')];
+    $('grammar').value=p.grammar;$('input').value=p.input;renderParse();});});
+$('analyze').addEventListener('click',renderAnalysis);
+$('parse').addEventListener('click',renderParse);
+$('grammar').value=PRESETS[0].grammar;
+renderParse();
+
+window.__app={EPS:EPS,END:END,PRESETS:PRESETS,parseGrammar:parseGrammar,
+ computeNullable:computeNullable,computeFirst:computeFirst,computeFollow:computeFollow,
+ firstOfSequence:firstOfSequence,buildLL1Table:buildLL1Table,analyze:analyze,
+ detectLeftRecursion:detectLeftRecursion,leftFactoringHints:leftFactoringHints,
+ tokenizeInput:tokenizeInput,parseInput:parseInput,prodText:prodText};
+</script>
+</body>
+</html>
